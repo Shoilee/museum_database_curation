@@ -1,64 +1,14 @@
-#!/usr/bin/env python3
 """
-museum_ai_research.py
----------------------
-Researches, museum by museum, whether each museum uses AI, and writes
-the results to one Excel file.
-
-How it works (per museum)
-  1. RESEARCH: Groq runs the whole search loop on its servers. The script
-     uses openai/gpt-oss-120b with Groq's built-in `browser_search` tool,
-     which replaced groq/compound (Compound was shut down on 21 Sep 2026).
-     The model searches the web, reads pages and returns research notes
-     with URLs.
-  2. STRUCTURING: a second call (no tools, JSON mode) turns those notes
-     into a fixed JSON structure. Browser search can't be combined with
-     JSON output, so this has to be a separate step.
-  3. CHECKS: every source URL is compared against the URLs that appeared
-     in the research step. Use --check-links to also test that each link
-     loads.
-  Each museum's result is saved to a cache folder, so you can stop and
-  restart at any time and finished museums are not researched again.
-
-Excel output
-  Sheet "AI in Museums": one numbered entry per museum, with one row per AI
-      project. The number, museum name, country/address and "Uses AI?"
-      cells are merged across a museum's rows, so each museum is counted
-      once while every project keeps its own row and sources.
-  Sheet "Summary": counts of AI types, areas, statuses and direct use vs
-      collaboration, plus a short comparative summary written by the model.
-  Sheet "Sources": one clickable link per row, with checks. (An Excel cell
-      can hold only one clickable link, so the main table lists every URL
-      as text and links the first one.)
-
-Requirements
-  pip install requests openpyxl
-  export GROQ_API_KEY="gsk_..."        (Windows: set GROQ_API_KEY=gsk_...)
-
-Usage
-  python museum_ai_research.py museums.xlsx
-  python museum_ai_research.py museums.csv  --out results.xlsx
-  python museum_ai_research.py museums.txt  --start 1 --limit 10   # in groups
-  python museum_ai_research.py museums.xlsx --check-links
-  python museum_ai_research.py museums.xlsx --rebuild-only         # Excel from cache
-
-Input list
-  .txt  -> one museum per line (you can add the city/country after a comma)
-  .csv / .xlsx -> the column named "Museum" (or the first column); an optional
-          "City" / "Country" column is passed to the model to tell
-          museums with similar names apart.
+museum_shared.py
+----------------
+Shared parts of the museum AI research script: category lists, prompts,
+output validation, input reading and Excel output.
 """
-
 from __future__ import annotations
 
-import argparse
 import csv
 import hashlib
-import json
-import os
 import re
-import sys
-import time
 from collections import Counter
 from pathlib import Path
 
@@ -66,15 +16,6 @@ import requests
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-
-# --------------------------------------------------------------------------
-# Configuration
-# --------------------------------------------------------------------------
-API_URL = "https://api.groq.com/openai/v1/chat/completions"
-RESEARCH_MODEL = "openai/gpt-oss-120b"   # supports built-in browser_search
-STRUCTURE_MODEL = "openai/gpt-oss-120b"
-PAUSE_BETWEEN_MUSEUMS = 3                # seconds, to stay under rate limits
-MAX_RETRIES = 6
 
 AI_TYPES = [
     "Machine Learning", "Computer Vision", "Natural Language Processing",
@@ -174,110 +115,6 @@ DATA
 {data}
 """
 
-# --------------------------------------------------------------------------
-# Groq API
-# --------------------------------------------------------------------------
-def explain_http_error(status: int, body: str, wait: float, from_header: bool,
-                       attempt: int) -> str:
-    """Build a readable message explaining a retryable Groq error and the wait."""
-    if status == 429:
-        reason = ("Groq is rate-limiting this API key (too many requests or tokens "
-                  "in a time window).")
-    else:
-        reason = ("Groq's server had a temporary problem. This is usually not caused "
-                  "by your key or your museum list.")
-    source = ("Groq's Retry-After header" if from_header
-              else "the script's default back-off (Groq sent no Retry-After header)")
-    detail = " ".join(body.split())[:300] or "(no message in response)"
-    lines = [
-        f"    HTTP {status}: {reason}",
-        f"      Waiting {wait:.0f}s (~{wait / 60:.1f} min), based on {source}.",
-        f"      Attempt {attempt}/{MAX_RETRIES}. The script resumes automatically; "
-        "finished museums are already cached.",
-        f"      Groq said: {detail}",
-    ]
-    if wait >= 300:
-        lines.append("      This is a long wait. It often means a per-day quota was hit, "
-                     "and waiting may not clear it. Check your limits in the Groq console, "
-                     "or split the run with --start and --limit.")
-    return "\n".join(lines)
-
-
-def groq_call(payload: dict, api_key: str) -> dict:
-    headers = {"Authorization": f"Bearer {api_key}",
-               "Content-Type": "application/json"}
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            r = requests.post(API_URL, headers=headers, json=payload, timeout=300)
-        except requests.RequestException as e:
-            wait = min(60, 5 * attempt)
-            print(f"    network error ({e}); retrying in {wait}s")
-            time.sleep(wait)
-            continue
-        if r.status_code == 200:
-            return r.json()
-        if r.status_code in (429, 500, 502, 503, 504):
-            header_wait = r.headers.get("retry-after")
-            from_header = bool(header_wait) and header_wait.replace(".", "").isdigit()
-            wait = float(header_wait) if from_header else min(90, 10 * attempt)
-            print(explain_http_error(r.status_code, r.text, wait, from_header, attempt))
-            time.sleep(wait)
-            continue
-        raise RuntimeError(f"Groq API error {r.status_code}: {r.text[:500]}")
-    raise RuntimeError("Groq API: too many retries")
-
-
-def research_museum(museum: str, context: str, api_key: str, effort: str) -> tuple[str, str]:
-    """Step 1 – Groq runs the search loop server-side. Returns (notes, raw_tool_text)."""
-    payload = {
-        "model": RESEARCH_MODEL,
-        "messages": [{"role": "user",
-                      "content": RESEARCH_PROMPT.format(museum=museum, context=context)}],
-        "tools": [{"type": "browser_search"}],
-        "tool_choice": "required",
-        "reasoning_effort": effort,
-        "temperature": 0.3,
-        "max_completion_tokens": 8192,
-    }
-    data = groq_call(payload, api_key)
-    msg = data["choices"][0]["message"]
-    notes = msg.get("content") or ""
-    # Keep whatever the API reports about executed searches (field names may vary).
-    tool_text = json.dumps({k: v for k, v in msg.items() if k not in ("content", "role")},
-                           ensure_ascii=False)
-    return notes, tool_text
-
-
-def structure_notes(museum: str, notes: str, api_key: str) -> dict:
-    """Step 2 – convert free-text notes into validated JSON (no tools)."""
-    prompt = STRUCTURE_PROMPT.format(
-        museum=museum, notes=notes,
-        uses_ai=json.dumps(["Yes", "No documented use", "Not verifiable"]),
-        ai_types=json.dumps(AI_TYPES), areas=json.dumps(AREAS),
-        use_modes=json.dumps(USE_MODES), statuses=json.dumps(STATUSES),
-        source_types=json.dumps(SOURCE_TYPES),
-    )
-    payload = {
-        "model": STRUCTURE_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "response_format": {"type": "json_object"},
-        "reasoning_effort": "low",
-        "temperature": 0,
-        "max_completion_tokens": 8192,
-    }
-    for _ in range(3):
-        data = groq_call(payload, api_key)
-        text = data["choices"][0]["message"].get("content") or ""
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            m = re.search(r"\{.*\}", text, re.S)
-            if m:
-                try:
-                    return json.loads(m.group(0))
-                except json.JSONDecodeError:
-                    pass
-    raise RuntimeError("Could not parse JSON from structuring step")
 
 # --------------------------------------------------------------------------
 # Validation
@@ -527,111 +364,10 @@ def summary_counts(results):
     ]
 
 
-def make_summary(results, api_key) -> str:
-    data = {title: dict(c.most_common()) for title, c, _ in summary_counts(results)}
-    data["Projects"] = [
-        {"museum": r["museum"], "project": p["project_name"], "ai_types": p["ai_types"],
-         "areas": p["areas"], "status": p["status"], "use_mode": p["use_mode"]}
-        for r in results for p in r["projects"]]
-    payload = {
-        "model": STRUCTURE_MODEL,
-        "messages": [{"role": "user", "content": SUMMARY_PROMPT.format(
-            n=len(results), data=json.dumps(data, ensure_ascii=False)[:60000])}],
-        "reasoning_effort": "low", "temperature": 0.3, "max_completion_tokens": 2048,
-    }
-    try:
-        return (groq_call(payload, api_key)["choices"][0]["message"].get("content") or "").strip()
-    except Exception as e:
-        print(f"Summary generation failed: {e}")
-        return ""
 
-# --------------------------------------------------------------------------
-# Main
-# --------------------------------------------------------------------------
 def cache_path(cache_dir: Path, museum: str) -> Path:
     slug = re.sub(r"[^a-z0-9]+", "-", museum.lower()).strip("-")[:60]
     h = hashlib.md5(museum.encode()).hexdigest()[:6]
     return cache_dir / f"{slug}-{h}.json"
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("input_museum_list", type=Path, help=".txt, .csv or .xlsx list of museums")
-    ap.add_argument("--out", type=Path, default=Path("museums_AI_research.xlsx"))
-    ap.add_argument("--cache", type=Path, default=Path("museum_ai_cache"))
-    ap.add_argument("--start", type=int, default=2, help="first museum to research (1-based)")
-    ap.add_argument("--limit", type=int, default=1, help="how many museums in this run (0 = all)")
-    ap.add_argument("--effort", choices=["low", "medium", "high"], default="medium",
-                    help="reasoning effort for research (higher = more searching, more tokens)")
-    ap.add_argument("--check-links", action="store_true", help="test that every source URL loads")
-    ap.add_argument("--redo", action="store_true", help="ignore cache and research again")
-    ap.add_argument("--rebuild-only", action="store_true",
-                    help="no new research: build the Excel from cached results")
-    ap.add_argument("--no-summary", action="store_true", help="skip the model-written summary")
-    args = ap.parse_args()
-
-    api_key = os.environ.get("GROQ_API_KEY", "")
-    if not api_key and not args.rebuild_only:
-        sys.exit("Set the GROQ_API_KEY environment variable first.")
-
-    museums = read_museums(args.input_museum_list)
-    if not museums:
-        sys.exit("No museums found in the input file.")
-    args.cache.mkdir(exist_ok=True)
-    print(f"{len(museums)} museums in list.")
-
-    end = len(museums) if args.limit <= 0 else min(len(museums), args.start - 1 + args.limit)
-    if not args.rebuild_only:
-        for i in range(args.start - 1, end):
-            museum, ctx = museums[i]
-            cp = cache_path(args.cache, museum)
-            if cp.exists() and not args.redo:
-                print(f"[{i + 1}/{len(museums)}] {museum}: cached, skipping")
-                continue
-            print(f"[{i + 1}/{len(museums)}] {museum}: researching…")
-            try:
-                notes, tool_text = research_museum(
-                    museum, f"Additional context: {ctx}" if ctx else "", api_key, args.effort)
-                structured = structure_notes(museum, notes, api_key)
-                result = clean_result(structured, museum, notes + "\n" + tool_text)
-                if args.check_links:
-                    check_links(result)
-                result["_research_notes"] = notes
-                cp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-                print(f"    -> {result['uses_ai']}, {len(result['projects'])} project(s)")
-            except Exception as e:
-                print(f"    !! failed: {e} (rerun later to retry this museum)")
-            time.sleep(PAUSE_BETWEEN_MUSEUMS)
-
-    # Assemble every museum in list order; missing ones are marked, never dropped.
-    results = []
-    for museum, _ in museums:
-        cp = cache_path(args.cache, museum)
-        if cp.exists():
-            results.append(json.loads(cp.read_text(encoding="utf-8")))
-        else:
-            results.append({"museum": museum, "input_name": museum,
-                            "country_address": "Not researched yet",
-                            "uses_ai": "Not verifiable (not yet researched)", "projects": []})
-    pending = sum(1 for r in results if r["uses_ai"].startswith("Not verifiable (not yet"))
-
-    summary = ""
-    if not args.no_summary and api_key and pending == 0:
-        print("Writing comparative summary…")
-        summary = make_summary(results, api_key)
-    elif pending:
-        summary = (f"{pending} museum(s) not yet researched. Run the script again "
-                   "(it resumes from the cache) to complete the list and generate the summary.")
-
-    build_excel(results, args.out, summary)
-    print(f"\nSaved {args.out}  ({len(results)} museums, {pending} still pending)")
-    unverified = sum(1 for r in results for p in r["projects"] for s in p["sources"]
-                     if not s["in_research_output"])
-    if unverified:
-        print(f"Note: {unverified} source URL(s) did not appear in the search output; "
-              "they are flagged 'NO – check' in the Sources sheet.")
-
-
-if __name__ == "__main__":
-    main()

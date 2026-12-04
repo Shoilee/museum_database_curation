@@ -26,11 +26,11 @@ try:
 except ImportError:
     sys.exit('Install Pydantic AI first:  pip install "pydantic-ai-slim[openai]"')
 
-# Shared parts of the Groq script: same categories, prompts, checks and Excel layout.
+# Shared parts: categories, prompts, checks and Excel layout.
 try:
-    import ai_use_in_museum_groq as shared
+    import museum_shared as shared
 except ImportError:
-    sys.exit("Put ai_use_in_museum_groq.py (the Groq version) in the same folder as this script.")
+    sys.exit("Put museum_shared.py in the same folder as this script.")
 
 # --------------------------------------------------------------------------
 # Output schema (validated by Pydantic)
