@@ -227,24 +227,41 @@ def build_summary_agent(model) -> Agent:
 # Per-museum pipeline
 # --------------------------------------------------------------------------
 def research_one(museum, ctx, research_agent, structure_agent, args) -> dict:
+    t0 = time.perf_counter()
+    tokens = {"input_tokens": 0, "output_tokens": 0, "model_requests": 0}
+
+    def add_usage(run):
+        usage = run.usage
+        if not hasattr(usage, "input_tokens") and callable(usage):   # older pydantic-ai
+            usage = usage()
+        inp, out, reqs = shared.usage_counts(usage)
+        tokens["input_tokens"] += inp
+        tokens["output_tokens"] += out
+        tokens["model_requests"] += reqs
+
     state = ResearchState(args.search, args.searxng_url, args.max_searches, args.max_fetches)
     prompt = shared.RESEARCH_PROMPT.format(
         museum=museum, context=f"Additional context: {ctx}" if ctx else "")
     try:
         run = research_agent.run_sync(prompt, deps=state,
                                       usage_limits=UsageLimits(request_limit=args.max_steps))
+        add_usage(run)
         notes = run.output
     except UsageLimitExceeded:
         # Too many steps: ask for notes without further tool use.
-        notes = research_agent.run_sync(
+        run = research_agent.run_sync(
             prompt + "\n\nYou have no tool budget left. Write your research notes now "
                      "from what you know from this session; if you have no evidence, "
                      "say so.",
-            deps=ResearchState(args.search, args.searxng_url, 0, 0)).output
+            deps=ResearchState(args.search, args.searxng_url, 0, 0))
+        add_usage(run)
+        notes = run.output
     print(f"    {state.searches} searches, {state.fetches} pages opened")
 
-    structured = structure_agent.run_sync(
-        f"Museum: {museum}\n\nRESEARCH NOTES\n<<<\n{notes}\n>>>").output
+    structured_run = structure_agent.run_sync(
+        f"Museum: {museum}\n\nRESEARCH NOTES\n<<<\n{notes}\n>>>")
+    add_usage(structured_run)
+    structured = structured_run.output
 
     # Verify against URLs the tools really returned, not the model's own text.
     result = shared.clean_result(structured.model_dump(), museum, "\n".join(state.seen_urls))
@@ -252,6 +269,13 @@ def research_one(museum, ctx, research_agent, structure_agent, args) -> dict:
         shared.check_links(result)
     result["_research_notes"] = notes
     result["_tool_log"] = state.log
+    result["_stats"] = {
+        "seconds": round(time.perf_counter() - t0, 1),
+        **tokens,
+        "total_tokens": tokens["input_tokens"] + tokens["output_tokens"],
+        "searches": state.searches,
+        "fetches": state.fetches,
+    }
     return result
 
 
@@ -300,12 +324,13 @@ def main():
                 print(f"[{i + 1}/{len(museums)}] {museum}: cached, skipping")
                 continue
             print(f"[{i + 1}/{len(museums)}] {museum}: researching…")
-            t0 = time.time()
             try:
                 result = research_one(museum, ctx, research_agent, structure_agent, args)
                 cp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                s = result["_stats"]
                 print(f"    -> {result['uses_ai']}, {len(result['projects'])} project(s) "
-                      f"in {time.time() - t0:.0f}s")
+                      f"in {s['seconds']:.0f}s, {s['total_tokens']:,} tokens "
+                      f"({s['input_tokens']:,} in / {s['output_tokens']:,} out)")
             except Exception as e:
                 print(f"    !! failed: {type(e).__name__}: {e} (rerun later to retry)")
 
@@ -340,6 +365,9 @@ def main():
 
     shared.build_excel(results, args.out, summary)
     print(f"\nSaved {args.out}  ({len(results)} museums, {pending} still pending)")
+    stats_csv = shared.write_stats_csv(results, args.out)
+    if stats_csv:
+        print(f"Saved per-museum time and token stats: {stats_csv}")
     unverified = sum(1 for r in results for p in r["projects"] for s in p["sources"]
                      if not s["in_research_output"])
     if unverified:

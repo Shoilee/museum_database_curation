@@ -371,3 +371,33 @@ def cache_path(cache_dir: Path, museum: str) -> Path:
     return cache_dir / f"{slug}-{h}.json"
 
 
+# --------------------------------------------------------------------------
+# Time and token statistics (used by the scripts that call an LLM)
+# --------------------------------------------------------------------------
+def usage_counts(usage) -> tuple[int, int, int]:
+    """(input_tokens, output_tokens, model_requests) from a pydantic-ai usage object."""
+    inp = getattr(usage, "input_tokens", None)
+    if inp is None:                       # older pydantic-ai versions
+        inp = getattr(usage, "request_tokens", 0)
+    out = getattr(usage, "output_tokens", None)
+    if out is None:
+        out = getattr(usage, "response_tokens", 0)
+    return int(inp or 0), int(out or 0), int(getattr(usage, "requests", 0) or 0)
+
+
+def write_stats_csv(results, out_path: Path) -> Path | None:
+    """One row per researched museum: time and token use (from the cache files)."""
+    rows = [(r["museum"], r["_stats"]) for r in results if "_stats" in r]
+    if not rows:
+        return None
+    csv_path = out_path.with_name(out_path.stem + "_stats.csv")
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["museum", "seconds", "input_tokens", "output_tokens", "total_tokens",
+                    "model_requests", "searches", "fetches"])
+        for name, s in rows:
+            w.writerow([name, s["seconds"], s["input_tokens"], s["output_tokens"],
+                        s["total_tokens"], s["model_requests"], s["searches"], s["fetches"]])
+    return csv_path
+
+
