@@ -66,7 +66,7 @@ class Project(BaseModel):
 class MuseumResult(BaseModel):
     museum: str = Field(description="Official museum name")
     country_address: str = Field(description="Country – full postal address, or 'Not found'")
-    uses_ai: Literal["Yes", "No documented use", "Not verifiable"]
+    uses_ai: Literal["Confirmed use", "No documented use", "Not verifiable"]
     projects: list[Project] = Field(
         default_factory=list,
         description="Empty unless uses_ai is 'Yes'. Each project needs at least one source.")

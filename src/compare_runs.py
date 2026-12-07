@@ -7,7 +7,7 @@ Input: the two result workbooks (museums_AI_research_*.xlsx). Each run's stats C
 numbers when it exists.
 
 Comparisons (as on the whiteboard, "Consistency"):
-  1. Use of AI      - counts of Yes / No documented use / Not verifiable per run,
+  1. Use of AI      - counts of Confirmed use / No documented use / Not verifiable per run,
                       agreement per museum and Cohen's kappa.
   2. Type of AI     - museums per AI type per run, and Jaccard overlap of the
                       types each run found for the same museum.
@@ -43,7 +43,7 @@ try:
 except ImportError:
     sys.exit("Put museum_shared.py in the same folder as this script.")
 
-USE_LABELS = ["Yes", "No documented use", "Not verifiable"]
+USE_LABELS = ["Confirmed use", "No documented use", "Not verifiable"]
 NOT_RESEARCHED = "Not verifiable (not yet researched)"
 HEAD_FILL = PatternFill("solid", fgColor="1F3864")
 HEAD_FONT = Font(bold=True, color="FFFFFF")
@@ -85,7 +85,7 @@ def read_run(xlsx: Path, stats_csv: Path | None) -> dict:
         if current is None:
             continue
         m = museums[norm(current)]
-        if m["uses"] == "Yes":        # project rows: collect types and areas per museum
+        if m["uses"] == "Confirmed use":        # project rows: collect types and areas per museum
             m["types"].update(split_types(row[4]))
             m["areas"].update(split_areas(row[5]))
 
@@ -137,9 +137,9 @@ def compare_rows(A: dict, B: dict) -> list[dict]:
             "uses_a": a["uses"], "uses_b": b["uses"],
             "same": a["uses"] == b["uses"],
             "types_a": sorted(a["types"]), "types_b": sorted(b["types"]),
-            "type_j": jaccard(a["types"], b["types"]) if (a["uses"] == "Yes" or b["uses"] == "Yes") else None,
+            "type_j": jaccard(a["types"], b["types"]) if (a["uses"] == "Confirmed use" or b["uses"] == "Confirmed use") else None,
             "areas_a": sorted(a["areas"]), "areas_b": sorted(b["areas"]),
-            "area_j": jaccard(a["areas"], b["areas"]) if (a["uses"] == "Yes" or b["uses"] == "Yes") else None,
+            "area_j": jaccard(a["areas"], b["areas"]) if (a["uses"] == "Confirmed use" or b["uses"] == "Confirmed use") else None,
             "searches_a": sa["searches"] if sa else None, "searches_b": sb["searches"] if sb else None,
             "fetches_a": sa["fetches"] if sa else None, "fetches_b": sb["fetches"] if sb else None,
             "seconds_a": sa["seconds"] if sa else None, "seconds_b": sb["seconds"] if sb else None,
@@ -189,7 +189,7 @@ def build_output(A, B, out: Path, label_a: str, label_b: str):
 
     pairs = [(r["uses_a"], r["uses_b"]) for r in rows]
     po = sum(a == b for a, b in pairs) / n if n else None
-    yes_agree = sum((a == "Yes") == (b == "Yes") for a, b in pairs) / n if n else None
+    yes_agree = sum((a == "Confirmed use") == (b == "Confirmed use") for a, b in pairs) / n if n else None
     k = kappa(pairs, USE_LABELS)
 
     searches_a = avg(r["searches_a"] for r in rows)
@@ -251,8 +251,8 @@ def build_output(A, B, out: Path, label_a: str, label_b: str):
     # AI types and areas: number of museums per category (researched museums with Yes)
     def category_sheet(title, categories, key):
         sheet = wb.create_sheet(title)
-        yes_a = [m for m in res_a if m["uses"] == "Yes"]
-        yes_b = [m for m in res_b if m["uses"] == "Yes"]
+        yes_a = [m for m in res_a if m["uses"] == "Confirmed use"]
+        yes_b = [m for m in res_b if m["uses"] == "Confirmed use"]
         names = list(categories) + sorted(
             {x for m in yes_a + yes_b for x in m[key]} - set(categories))
         body = [[c, sum(c in m[key] for m in yes_a), sum(c in m[key] for m in yes_b)]

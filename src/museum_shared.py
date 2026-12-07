@@ -73,7 +73,7 @@ RULES
 - The museum name and address come from the input list (MUSEUM and the additional context above). Use them exactly as given, do not replace them with other names or addresses. Only if no address is given there, find the country and full postal address on the museum's official website.
 
 OUTPUT
-Write structured research notes: first the country and address (from the input list, or from the official website if none is given), then one section per AI project with all the fields above and the full URLs of its sources (with a note on what type of source each is). End with a line "CONCLUSION: Yes / No documented use / Not verifiable".
+Write structured research notes: first the country and address (from the input list, or from the official website if none is given), then one section per AI project with all the fields above and the full URLs of its sources (with a note on what type of source each is). End with a line "CONCLUSION: Confirmed use / No documented use / Not verifiable".
 """
 
 STRUCTURE_PROMPT = """Convert the research notes below into JSON. Use ONLY information present in the notes. Do not add projects, technologies or URLs that are not in the notes. Copy URLs exactly.
@@ -105,7 +105,7 @@ Return a single JSON object with exactly this structure:
     }}
   ]
 }}
-Rules: if uses_ai is not "Yes", "projects" must be []. Every project must have at least one source URL taken from the notes; drop any project that has none.
+Rules: if uses_ai is not "Confirmed use", "projects" must be []. Every project must have at least one source URL taken from the notes; drop any project that has none.
 """
 
 SUMMARY_PROMPT = """Below are aggregated results of a study on the use of AI in {n} museums.
@@ -164,7 +164,7 @@ def clean_result(res: dict, museum: str, research_text: str, address: str = "") 
         "museum": museum,
         "input_name": museum,
         "country_address": address or res.get("country_address") or "Not found",
-        "uses_ai": pick(res.get("uses_ai"), ["Yes", "No documented use", "Not verifiable"],
+        "uses_ai": pick(res.get("uses_ai"), ["Confirmed use", "No documented use", "Not verifiable"],
                         "Not verifiable"),
         "projects": [],
     }
@@ -197,9 +197,9 @@ def clean_result(res: dict, museum: str, research_text: str, address: str = "") 
             "status_detail": p.get("status_detail") or "",
             "sources": sources,
         })
-    if out["uses_ai"] == "Yes" and not out["projects"]:
+    if out["uses_ai"] == "Confirmed use" and not out["projects"]:
         out["uses_ai"] = "Not verifiable"
-    if out["uses_ai"] != "Yes":
+    if out["uses_ai"] != "Confirmed use":
         out["projects"] = []
     return out
 
