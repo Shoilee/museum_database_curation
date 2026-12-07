@@ -160,9 +160,15 @@ Only report facts you have actually read in tool results, and only cite URLs tha
 When you have enough evidence, or when the tools tell you the budget is used up, stop calling tools and write your research notes."""
 
 
-def build_research_agent(model) -> Agent:
+def _settings(temperature):
+    # Some Claude models (e.g. claude-haiku-5-5, claude-sonnet-5-5) reject a temperature
+    # setting, so callers pass None to leave it out.
+    return {} if temperature is None else {"temperature": temperature}
+
+
+def build_research_agent(model, temperature=0.2) -> Agent:
     agent = Agent(model, deps_type=ResearchState, instructions=SYSTEM_PROMPT,
-                  model_settings={"temperature": 0.2})
+                  model_settings=_settings(temperature))
 
     @agent.tool
     def web_search(ctx: RunContext[ResearchState], query: str) -> str:
@@ -207,7 +213,7 @@ def build_research_agent(model) -> Agent:
 # STRUCTURE AGENT: converts research notes into the requested JSON schema
 # --------------------------------------------------------------------------
 
-def build_structure_agent(model) -> Agent:
+def build_structure_agent(model, temperature=0) -> Agent:
     return Agent(
         model,
         output_type=NativeOutput(MuseumResult),
@@ -216,13 +222,13 @@ def build_structure_agent(model) -> Agent:
                       "are not in the notes; copy URLs exactly. Keep the museum name exactly "
                       "as given after 'Museum:'. If uses_ai is not 'Yes', "
                       "projects must be empty. Drop any project without a source URL."),
-        model_settings={"temperature": 0},
+        model_settings=_settings(temperature),
         retries=2,
     )
 
 
-def build_summary_agent(model) -> Agent:
-    return Agent(model, model_settings={"temperature": 0.3})
+def build_summary_agent(model, temperature=0.3) -> Agent:
+    return Agent(model, model_settings=_settings(temperature))
 
 # --------------------------------------------------------------------------
 # Per-museum pipeline

@@ -62,8 +62,8 @@ def main():
     print(f"{len(museums)} museums in list. Model: {args.model}, search: {args.search}")
 
     model = AnthropicModel(args.model, provider=AnthropicProvider())
-    research_agent = pipeline.build_research_agent(model)
-    structure_agent = pipeline.build_structure_agent(model)
+    research_agent = pipeline.build_research_agent(model, temperature=None)
+    structure_agent = pipeline.build_structure_agent(model, temperature=None)
 
     end = len(museums) if args.limit <= 0 else min(len(museums), args.start - 1 + args.limit)
     if not args.rebuild_only:
@@ -107,7 +107,7 @@ def main():
              "areas": p["areas"], "status": p["status"], "use_mode": p["use_mode"]}
             for r in results for p in r["projects"]]
         try:
-            summary = pipeline.build_summary_agent(model).run_sync(shared.SUMMARY_PROMPT.format(
+            summary = pipeline.build_summary_agent(model, temperature=None).run_sync(shared.SUMMARY_PROMPT.format(
                 n=len(results), data=json.dumps(data, ensure_ascii=False)[:20000])).output
             summary = re.sub(r"<think>.*?</think>", "", summary, flags=re.S).strip()
         except Exception as e:
