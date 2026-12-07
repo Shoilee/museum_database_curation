@@ -213,7 +213,8 @@ def build_structure_agent(model) -> Agent:
         output_type=NativeOutput(MuseumResult),
         instructions=("Convert research notes into the requested JSON. Use ONLY information "
                       "present in the notes. Do not add projects, technologies or URLs that "
-                      "are not in the notes; copy URLs exactly. If uses_ai is not 'Yes', "
+                      "are not in the notes; copy URLs exactly. Keep the museum name exactly "
+                      "as given after 'Museum:'. If uses_ai is not 'Yes', "
                       "projects must be empty. Drop any project without a source URL."),
         model_settings={"temperature": 0},
         retries=2,
@@ -264,7 +265,8 @@ def research_one(museum, ctx, research_agent, structure_agent, args) -> dict:
     structured = structured_run.output
 
     # Verify against URLs the tools really returned, not the model's own text.
-    result = shared.clean_result(structured.model_dump(), museum, "\n".join(state.seen_urls))
+    result = shared.clean_result(structured.model_dump(), museum, "\n".join(state.seen_urls),
+                                 shared.input_address(ctx))
     if args.check_links:
         shared.check_links(result)
     result["_research_notes"] = notes

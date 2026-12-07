@@ -70,10 +70,10 @@ RULES
 - If a source does not specify the technology used, say so explicitly.
 - Give the exact, full URL of the specific page that supports each project (not just a homepage).
 - If you find no evidence, say clearly that no documented use was found.
-- Also report the museum's country and full postal address (from its official website).
+- The museum name and address come from the input list (MUSEUM and the additional context above). Use them exactly as given, do not replace them with other names or addresses. Only if no address is given there, find the country and full postal address on the museum's official website.
 
 OUTPUT
-Write structured research notes: first the museum's country and address, then one section per AI project with all the fields above and the full URLs of its sources (with a note on what type of source each is). End with a line "CONCLUSION: Yes / No documented use / Not verifiable".
+Write structured research notes: first the country and address (from the input list, or from the official website if none is given), then one section per AI project with all the fields above and the full URLs of its sources (with a note on what type of source each is). End with a line "CONCLUSION: Yes / No documented use / Not verifiable".
 """
 
 STRUCTURE_PROMPT = """Convert the research notes below into JSON. Use ONLY information present in the notes. Do not add projects, technologies or URLs that are not in the notes. Copy URLs exactly.
@@ -87,8 +87,8 @@ RESEARCH NOTES
 
 Return a single JSON object with exactly this structure:
 {{
-  "museum": "official museum name",
-  "country_address": "Country – full postal address (or 'Not found')",
+  "museum": "{museum}",
+  "country_address": "the address given in the input list if there is one, otherwise Country – full postal address from the notes (or 'Not found')",
   "uses_ai": one of {uses_ai},
   "projects": [
     {{
@@ -136,12 +136,34 @@ def pick(value, allowed, default):
     return default
 
 
-def clean_result(res: dict, museum: str, research_text: str) -> dict:
+def parse_context(ctx: str) -> dict:
+    """'City: X; Country: Y; Address: Z' -> {'city': 'X', 'country': 'Y', 'address': 'Z'}."""
+    out = {}
+    for part in (ctx or "").split("; "):
+        if ": " in part:
+            key, value = part.split(": ", 1)
+            out[key.strip().lower()] = value.strip()
+    return out
+
+
+def input_address(ctx: str) -> str:
+    """'Country – address' from the input list, or '' when the list has no address."""
+    d = parse_context(ctx)
+    address = d.get("address", "")
+    if not address:
+        return ""
+    country = d.get("country", "")
+    return f"{country} – {address}" if country else address
+
+
+def clean_result(res: dict, museum: str, research_text: str, address: str = "") -> dict:
+    """The museum name is always the one from the input list. The address is the input
+    address when the list has one; otherwise the address found by the model."""
     seen = {norm_url(u) for u in URL_RE.findall(research_text)}
     out = {
-        "museum": res.get("museum") or museum,
+        "museum": museum,
         "input_name": museum,
-        "country_address": res.get("country_address") or "Not found",
+        "country_address": address or res.get("country_address") or "Not found",
         "uses_ai": pick(res.get("uses_ai"), ["Yes", "No documented use", "Not verifiable"],
                         "Not verifiable"),
         "projects": [],
