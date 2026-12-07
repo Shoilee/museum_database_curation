@@ -34,8 +34,8 @@ def main():
     ap.add_argument("museum_list", type=Path, help=".txt, .csv or .xlsx list of museums")
     ap.add_argument("--out", type=Path, default=Path("museums_AI_research_claude.xlsx"))
     ap.add_argument("--cache", type=Path, default=Path("museum_ai_cache_claude"))
-    ap.add_argument("--model", default="claude-sonnet-5-5",
-                    help="Claude model ID (default claude-sonnet-5-5)")
+    ap.add_argument("--model", default="claude-haiku-5-5",
+                    help="Claude model ID (default claude-haiku-5-5)")
     ap.add_argument("--search", choices=["ddg", "ollama", "searxng"], default="ddg")
     ap.add_argument("--searxng-url", default="http://localhost:8888")
     ap.add_argument("--max-searches", type=int, default=8, help="web searches per museum")
